@@ -246,6 +246,7 @@ export default function CallManager() {
   useEffect(() => { activeCallRef.current = activeCall; }, [activeCall]);
   useEffect(() => { incomingCallsRef.current = incomingCalls; }, [incomingCalls]);
   const busyCallIdRef = useRef<string | null>(null);
+  const pushWsRef     = useRef<Map<number, number>>(new Map());   // project → watch until (ms)
   useEffect(() => { busyCallIdRef.current = busyCallId; }, [busyCallId]);
 
   function addIncomingCall(call: IncomingCall) {
@@ -452,8 +453,15 @@ export default function CallManager() {
   async function checkRinging() {
     if (!localStorage.getItem('token')) return;
     const wsIds = readInboxWorkspaceIds();
+    // A call alert tapped for a project this panel isn't showing — ask for it too
+    const now = Date.now();
+    pushWsRef.current.forEach((until, id) => { if (until < now) pushWsRef.current.delete(id); });
+    const currentWs = Number(localStorage.getItem('workspaceId')) || 0;
+    const extra = Array.from(pushWsRef.current.keys()).filter((id) => !wsIds.includes(id) && id !== currentWs);
+    const ask = extra.length ? Array.from(new Set([...(wsIds.length ? wsIds : [currentWs]), ...extra])) : wsIds;
+    const tagWs = (id?: number) => (id && (wsIds.length > 0 || extra.includes(id)) ? id : undefined);
     try {
-      const r = await apiFetch('/api/calling/ringing' + (wsIds.length ? `?workspaces=${wsIds.join(',')}` : ''));
+      const r = await apiFetch('/api/calling/ringing' + (ask.length ? `?workspaces=${ask.join(',')}` : ''));
       // `calls` = every ringing call; older servers only send `ringing`
       const rings = (r.data?.calls ?? (r.data?.ringing ? [r.data.ringing] : [])) as {
         call_id: string; workspace_id?: number; contact_id: number | null; caller_name: string;
@@ -466,8 +474,8 @@ export default function CallManager() {
         phone:     ring.caller_phone || '',
         startedAt: ring.started_at || Date.now(),
         sdp:       ring.sdp || undefined,
-        workspaceId: wsIds.length ? ring.workspace_id : undefined,
-        project:     wsIds.length && ring.workspace_id ? workspaceName(ring.workspace_id) : undefined,
+        workspaceId: tagWs(ring.workspace_id),
+        project:     tagWs(ring.workspace_id) ? workspaceName(ring.workspace_id!) : undefined,
       }));
       // Shared list (same on every instance): a popup whose call is gone from it
       // was answered elsewhere or ended — drop it even if that event never
@@ -482,6 +490,24 @@ export default function CallManager() {
   }
   const checkRingingRef = useRef(checkRinging);
   checkRingingRef.current = checkRinging;
+
+  // Tapped call alert: /inbox?callWs=<project> (fresh tab) or a message from the
+  // service worker (tab already open). That project may not be the one this
+  // panel shows — watch its ringing calls for the length of a ring.
+  useEffect(() => {
+    function watchWs(url: string | null | undefined) {
+      try {
+        const id = Number(new URL(url || '', window.location.origin).searchParams.get('callWs')) || 0;
+        if (!id) return;
+        pushWsRef.current.set(id, Date.now() + 90_000);
+        checkRingingRef.current();
+      } catch { /* bad url */ }
+    }
+    watchWs(window.location.href);
+    const onMsg = (e: MessageEvent) => { if (e.data?.type === 'call-push') watchWs(e.data.url); };
+    navigator.serviceWorker?.addEventListener('message', onMsg);
+    return () => navigator.serviceWorker?.removeEventListener('message', onMsg);
+  }, []);
 
   // Poll as a safety net for live events that never reach this panel
   useEffect(() => {

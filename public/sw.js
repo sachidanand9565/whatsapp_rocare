@@ -26,10 +26,12 @@ self.addEventListener('notificationclick', (event) => {
   const url = (event.notification.data && event.notification.data.url) || '/inbox';
   event.waitUntil((async () => {
     const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-    // Focus an existing panel tab if one is open — the call popup is already there
+    // Focus an existing panel tab if one is open. It may be on another project,
+    // so tell it which project is ringing (the url's callWs) — it shows that popup.
     for (const w of wins) {
       if (new URL(w.url).origin === self.location.origin) {
         await w.focus();
+        try { w.postMessage({ type: 'call-push', url }); } catch { /* old tab */ }
         return;
       }
     }

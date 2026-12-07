@@ -10,6 +10,7 @@ import { emitLocalSSE, SSEPayload } from '@/lib/sse';
 import { setRinging, clearRinging } from '@/lib/activeCalls';
 import { apiSuccess, apiError } from '@/lib/utils';
 import { autoAssignContact } from '@/lib/autoAssign';
+import { sendPushToOtherMembers } from '@/lib/push';
 
 function secretMatches(given: string | null, expected: string) {
   if (!given) return false;
@@ -59,5 +60,21 @@ export async function POST(req: NextRequest) {
   }
 
   emitLocalSSE(payload);
+
+  // The webhook server pushes the call only to devices saved under this project;
+  // ring members' phones that were saved under another project too.
+  if (payload.type === 'incoming_call' && payload.callId) {
+    await sendPushToOtherMembers(payload.workspaceId, callPush(payload));
+  }
   return apiSuccess({ ok: true });
+}
+
+function callPush(p: SSEPayload) {
+  const who = p.callerName || (p.callerPhone ? `+${p.callerPhone}` : 'Someone');
+  return {
+    title: '📞 Incoming WhatsApp call',
+    body:  `${who}${p.callerName && p.callerPhone ? ` (+${p.callerPhone})` : ''} is calling — open the panel to answer`,
+    tag:   `call-${p.callId}`,
+    url:   `/inbox?callWs=${p.workspaceId}`,
+  };
 }

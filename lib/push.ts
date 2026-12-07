@@ -86,31 +86,70 @@ export async function sendPushToWorkspace(
       console.warn(`[push] no subscribed devices for workspace ${workspaceId} — nothing sent`);
       return { devices: 0 };
     }
-
-    const json = JSON.stringify(payload);
-    await Promise.all(subs.map(async (s) => {
-      try {
-        await webpush.sendNotification(
-          { endpoint: s.endpoint as string, keys: { p256dh: s.p256dh as string, auth: s.auth as string } },
-          json,
-          {
-            vapidDetails: {
-              subject: 'mailto:admin@limbu.ai',
-              publicKey: vapid.publicKey, privateKey: vapid.privateKey,
-            },
-            TTL: 60,          // a ring older than a minute is useless — drop it
-            urgency: 'high',  // wake the device radio for calls
-          }
-        );
-      } catch (e) {
-        const code = (e as { statusCode?: number })?.statusCode;
-        if (code === 404 || code === 410) await deleteSubscription(s.endpoint as string);
-        else console.warn('[push] send failed:', code || (e as Error).message);
-      }
-    }));
-    return { devices: subs.length };
+    return { devices: await deliver(subs, payload, vapid) };
   } catch (e) {
     if (!noteMissing(e)) console.warn('[push]', (e as Error).message);
     return { devices: 0 };
   }
+}
+
+/**
+ * A device is saved under the project its panel was on when alerts were turned
+ * on, and sendPushToWorkspace only reaches that project. This reaches the rest:
+ * devices of this project's members that were saved under another project — so
+ * someone in several projects gets every project's calls on one phone.
+ * Devices saved under this project are left out (sendPushToWorkspace, or the
+ * other panel's webhook, already sends to those).
+ */
+export async function sendPushToOtherMembers(
+  workspaceId: number,
+  payload: { title: string; body?: string; tag?: string; url?: string }
+): Promise<{ devices: number }> {
+  if (tableMissing()) return { devices: 0 };
+  try {
+    const vapid = await getVapidKeys();
+    if (!vapid) return { devices: 0 };
+    const subs = await query<RowDataPacket[]>(
+      `SELECT s.endpoint, s.p256dh, s.auth
+       FROM push_subscriptions s
+       JOIN workspace_members wm ON wm.user_id = s.user_id AND wm.workspace_id = ?
+       JOIN users u ON u.id = s.user_id AND u.is_active = 1
+       WHERE s.workspace_id <> ?`,
+      [workspaceId, workspaceId]
+    );
+    if (subs.length === 0) return { devices: 0 };
+    return { devices: await deliver(subs, payload, vapid) };
+  } catch (e) {
+    if (!noteMissing(e)) console.warn('[push]', (e as Error).message);
+    return { devices: 0 };
+  }
+}
+
+async function deliver(
+  subs: RowDataPacket[],
+  payload: { title: string; body?: string; tag?: string; url?: string },
+  vapid: { publicKey: string; privateKey: string }
+): Promise<number> {
+  const json = JSON.stringify(payload);
+  await Promise.all(subs.map(async (s) => {
+    try {
+      await webpush.sendNotification(
+        { endpoint: s.endpoint as string, keys: { p256dh: s.p256dh as string, auth: s.auth as string } },
+        json,
+        {
+          vapidDetails: {
+            subject: 'mailto:admin@limbu.ai',
+            publicKey: vapid.publicKey, privateKey: vapid.privateKey,
+          },
+          TTL: 60,          // a ring older than a minute is useless — drop it
+          urgency: 'high',  // wake the device radio for calls
+        }
+      );
+    } catch (e) {
+      const code = (e as { statusCode?: number })?.statusCode;
+      if (code === 404 || code === 410) await deleteSubscription(s.endpoint as string);
+      else console.warn('[push] send failed:', code || (e as Error).message);
+    }
+  }));
+  return subs.length;
 }

@@ -8,7 +8,7 @@ import { parseWebhookBody, markAsRead, sendTemplateMessage, TemplateStatusUpdate
 import { normalizePhone, utcNow, unixToUtc } from '@/lib/utils';
 import { RowDataPacket } from 'mysql2';
 import { emitSSE } from '@/lib/sse';
-import { sendPushToWorkspace } from '@/lib/push';
+import { sendPushToWorkspace, sendPushToOtherMembers } from '@/lib/push';
 import { setRinging, clearRinging } from '@/lib/activeCalls';
 import { enqueueFlowJob } from '@/lib/queue';
 import { logCallStart, logCallEnded } from '@/lib/callLogs';
@@ -562,12 +562,15 @@ export async function POST(req: NextRequest) {
       });
       // Web Push: ring devices whose panel tab is closed/backgrounded (mobile).
       // Fire-and-forget — must never delay the webhook ACK.
-      void sendPushToWorkspace(workspaceId, {
+      const callPush = {
         title: '📞 Incoming WhatsApp call',
         body:  `${callerName} (+${phone}) is calling — open the panel to answer`,
         tag:   `call-${call.call_id}`,
-        url:   '/inbox',
-      });
+        url:   `/inbox?callWs=${workspaceId}`,
+      };
+      void sendPushToWorkspace(workspaceId, callPush);
+      // Members whose phone was saved under another project
+      void sendPushToOtherMembers(workspaceId, callPush);
       continue;
     }
 
