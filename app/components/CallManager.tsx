@@ -15,7 +15,7 @@
  *   'wa:call-state'  (out) detail {active: boolean}   — pages can disable their Call buttons
  */
 import { useEffect, useRef, useState } from 'react';
-import { usePathname } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import { apiFetch } from '@/hooks/useApi';
 import { inWs, readInboxWorkspaceIds, workspaceName, INBOX_WS_EVENT } from '@/lib/inboxWorkspaces';
 import { WhatsAppCallSession } from '@/lib/webrtcCall';
@@ -230,6 +230,7 @@ function closeCallNotification(callId?: string) {
 
 export default function CallManager() {
   const pathname = usePathname();
+  const router   = useRouter();
   // Several customers can ring at once — each gets its own popup. An agent on a
   // call doesn't see them (rendered only when idle); everyone else does.
   const [incomingCalls, setIncomingCalls] = useState<IncomingCall[]>([]);
@@ -244,6 +245,37 @@ export default function CallManager() {
   const settingsLoadedRef = useRef(false);
 
   useEffect(() => { activeCallRef.current = activeCall; }, [activeCall]);
+
+  // The call's audio lives in this page — a refresh / tab close / full-page
+  // navigation drops it, and nothing can carry it over. So: ask before leaving,
+  // and if they leave anyway, hang up properly so the customer isn't left on a
+  // silent line until it times out.
+  const callLive = !!activeCall && activeCall.phase !== 'ending';
+  useEffect(() => {
+    if (!callLive) return;
+    const warn = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = ''; };
+    const hangUp = () => {
+      const ac = activeCallRef.current;
+      if (!ac?.callId) return;
+      const token = localStorage.getItem('token');
+      fetch('/api/calling/action', {
+        method: 'POST',
+        keepalive: true,   // survives the page going away
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          ...(ac.workspaceId ? { 'x-workspace-id': String(ac.workspaceId) } : {}),
+        },
+        body: JSON.stringify({ call_id: ac.callId, action: 'terminate' }),
+      }).catch(() => {});
+    };
+    window.addEventListener('beforeunload', warn);
+    window.addEventListener('pagehide', hangUp);
+    return () => {
+      window.removeEventListener('beforeunload', warn);
+      window.removeEventListener('pagehide', hangUp);
+    };
+  }, [callLive]);
   useEffect(() => { incomingCallsRef.current = incomingCalls; }, [incomingCalls]);
   const busyCallIdRef = useRef<string | null>(null);
   const pushWsRef     = useRef<Map<number, number>>(new Map());   // project → watch until (ms)
@@ -705,9 +737,10 @@ export default function CallManager() {
       // Inbox is mounted — let it select the contact in place
       window.dispatchEvent(new CustomEvent('wa:open-chat', { detail: { contactId: call.contactId, phone: call.phone } }));
     } else {
-      window.location.href = call.contactId
+      // Client-side navigation — a full page load would drop a live call
+      router.push(call.contactId
         ? `/inbox?contact=${call.contactId}${call.workspaceId ? `&ws=${call.workspaceId}` : ''}`
-        : '/inbox';
+        : '/inbox');
     }
   }
 
